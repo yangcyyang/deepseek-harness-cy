@@ -133,8 +133,8 @@ describe('serializeMessages', () => {
     expect(wire).toEqual([{ role: 'user', content: 'see chart' }])
   })
 
-  it('rejects image blocks instead of silently flattening them away', () => {
-    expect(() => serializeMessages([createUserMessage({
+  it('downgrades image blocks to text placeholders instead of rejecting them', () => {
+    const wire = serializeMessages([createUserMessage({
       content: [{
         type: 'image',
         attachment: {
@@ -143,7 +143,33 @@ describe('serializeMessages', () => {
         },
       }],
       source: { kind: 'plugin', plugin: 'test' },
-    })])).toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CONTENT' }))
+    })])
+    expect(wire).toEqual([{
+      role: 'user',
+      content: `[image omitted: sha256:${'a'.repeat(64)} (image/png, 1x1) — this model does not accept image input]`,
+    }])
+  })
+
+  it('downgrades images nested inside tool results', () => {
+    const wire = serializeMessages([createUserMessage({
+      content: [{
+        type: 'tool-result',
+        toolCallId: CallId('call-1'),
+        content: [{
+          type: 'image',
+          attachment: {
+            attachmentId: AttachmentId(`sha256:${'b'.repeat(64)}`),
+            mediaType: 'image/jpeg', bytes: 10, width: 2, height: 2, name: 'shot.jpg',
+          },
+        }],
+      }],
+      source: { kind: 'plugin', plugin: 'test' },
+    })])
+    expect(wire).toEqual([{
+      role: 'tool',
+      tool_call_id: 'call-1',
+      content: '[image omitted: shot.jpg (image/jpeg, 2x2) — this model does not accept image input]',
+    }])
   })
 
   it('emits an empty user message rather than dropping block-less messages', () => {

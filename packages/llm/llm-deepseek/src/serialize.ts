@@ -2,7 +2,7 @@
  * Serialize harness messages into DeepSeek chat completions. User text is joined; assistant text
  * becomes `content`, tool calls become `tool_calls`, and tool results become separate tool messages.
  * Assistant reasoning is replayed as `reasoning_content` only on tool-call turns, as required by
- * thinking-mode passback. Core image blocks are rejected explicitly because this wire route is text-only;
+ * thinking-mode passback. Core image blocks are downgraded to text placeholders because this wire route is text-only;
  * unknown declaration-merged block types retain the adapter's documented extension fallback.
  * @module dsh-llm-deepseek/serialize
  */
@@ -60,11 +60,31 @@ function flattenText(blocks: ContentBlock[]): string {
     .join('')
 }
 
-/** Reject core image content before any text-flattening path can silently erase it. */
-function assertTextOnly(blocks: readonly ContentBlock[]): void {
-  if (contentHasImage(blocks)) {
-    throw new LlmError('The DeepSeek chat-completions adapter does not support image content.', 'UNSUPPORTED_CONTENT')
+/**
+ * Downgrade core image content to a text placeholder instead of rejecting it:
+ * a session that already contains images must stay runnable after switching to
+ * a text-only model. Nested tool-result content is walked the same way
+ * contentHasImage does, so no nesting depth can leak an image onto the wire.
+ */
+function imagePlaceholder(block: ContentBlock): ContentBlock {
+  if (block.type !== 'image') return block
+  const ref = block.attachment
+  const label = ref.name ?? ref.attachmentId
+  const detail = `${ref.mediaType}, ${ref.width}x${ref.height}`
+  return {
+    type: 'text',
+    text: `[image omitted: ${label} (${detail}) — this model does not accept image input]`,
   }
+}
+
+function downgradeImages(blocks: readonly ContentBlock[]): ContentBlock[] {
+  return blocks.map((block) => {
+    if (block.type === 'image') return imagePlaceholder(block)
+    if (block.type === 'tool-result' && contentHasImage(block.content)) {
+      return { ...block, content: downgradeImages(block.content) }
+    }
+    return block
+  })
 }
 
 /** Serialize one assistant message (text + reasoning + tool calls). */
@@ -112,19 +132,19 @@ function serializeAssistant(message: Message): WireMessage {
 export function serializeMessages(messages: Message[]): WireMessage[] {
   const wire: WireMessage[] = []
   for (const message of messages) {
-    assertTextOnly(message.content)
+    const content = contentHasImage(message.content) ? downgradeImages(message.content) : message.content
     if (message.role === 'system') {
-      wire.push({ role: 'system', content: flattenText(message.content) })
+      wire.push({ role: 'system', content: flattenText(content) })
       continue
     }
     if (message.role === 'assistant') {
-      wire.push(serializeAssistant(message))
+      wire.push(serializeAssistant({ ...message, content }))
       continue
     }
     // user role: tool results ride in user messages in the harness
     // vocabulary, but DeepSeek wants them as role:'tool' messages.
-    const toolResults = message.content.filter(block => block.type === 'tool-result')
-    const text = flattenText(message.content)
+    const toolResults = content.filter(block => block.type === 'tool-result')
+    const text = flattenText(content)
     if (text.length > 0 || toolResults.length === 0) {
       wire.push({ role: 'user', content: text })
     }

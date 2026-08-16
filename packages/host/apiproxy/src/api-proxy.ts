@@ -2297,11 +2297,14 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
             if (pendingImage || messagesHaveImage(found.agent.session.deriveMessages())) {
               const info = await ctx.llm.resolveModelInfo(resolved.provider, resolved.model)
               if (info.inputModalities !== undefined && !info.inputModalities.includes('image')) {
-                return err(request, {
-                  code: 'model-unavailable',
-                  message: `Model "${resolved.model}" does not accept image input, but this session already contains images; select an image-capable model.`,
-                  details: { provider, model },
-                })
+                // cy-patch: allow switching an image-containing session to a
+                // text-only model; text-only adapters (e.g. llm-deepseek)
+                // downgrade historical images to text placeholders instead of
+                // bricking the session. New image prompts are still refused by
+                // the prompt RPC below.
+                ctx.logger.warn(
+                  `api-proxy: model "${resolved.model}" does not accept image input; images already in this session are downgraded to text placeholders by text-only adapters.`,
+                )
               }
             }
             const selected: ModelSelection = {
